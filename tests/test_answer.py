@@ -38,3 +38,22 @@ def test_answer_roundtrip(tmp_path, monkeypatch):
     assert res[0].meta["filing_date"] == "2025-08-01"
     assert [m["filing_date"] for m in res[0].also_in] == ["2025-05-01"]
     assert "XYZ 10-Q filed 2025-08-01" in res[0].citation
+
+
+def test_excerpt_stays_in_one_paragraph(tmp_path, monkeypatch):
+    """Regression: a short subheading between paragraphs must not be skipped over."""
+    import secrag.store as store
+    monkeypatch.setattr(store, "CHROMA_DIR", tmp_path)
+    import secrag.answer as ans
+    monkeypatch.setattr(ans, "collection", store.collection)
+
+    doc = ("Net cash used in investing activities was $5 million in the period.\n"
+           "Financing Activities\n"
+           "Net cash provided by financing activities was $9 million from the offering.")
+    meta = {"ticker": "XYZ", "form": "10-Q", "report_date": "2025-06-30", "accession": "a",
+            "url": "http://x", "section": "Part I, Item 2. MD&A", "filing_date": "2025-08-01"}
+    store.add_filing_chunks(["1"], [doc], [meta], embed_fn=toy_embed)
+    res = ans.answer("net cash provided by financing activities offering", "XYZ",
+                     k=1, min_score=0.0, embed_fn=toy_embed)
+    assert res[0].text == "Net cash provided by financing activities was $9 million from the offering."
+    assert res[0].text in doc

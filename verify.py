@@ -3,9 +3,12 @@
 
     python verify.py --ticker SMMT "what did management say about Phase 3 enrollment timelines?"
 
-For each excerpt it re-reads the downloaded filing (data/raw/<TICKER>/<accession>.htm),
-re-parses it, finds the cited section, and confirms the excerpt is in that section's text.
-Exits with status 1 if any excerpt can't be found.
+For each excerpt it re-reads the downloaded filing (data/raw/<TICKER>/<accession>.htm) and runs
+two independent checks:
+  section  the excerpt is in the cited section's text, as the parser splits it
+  raw      the excerpt's letters and digits appear, in order and unbroken, in the raw
+           HTML's visible text (no section parsing involved)
+Exits with status 1 if either check fails for any excerpt.
 """
 from __future__ import annotations
 
@@ -15,11 +18,18 @@ import sys
 
 from secrag.answer import answer
 from secrag.config import DATA_DIR
+from bs4 import BeautifulSoup
+
 from secrag.parse import html_to_lines, split_sections
 
 
 def _squash(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
+
+
+def _alnum(s: str) -> str:
+    s = s.replace("’", "'").replace("“", '"').replace("”", '"')
+    return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
 def main() -> None:
@@ -35,9 +45,12 @@ def main() -> None:
         m = r.meta
         path = DATA_DIR / "raw" / m["ticker"] / f"{m['accession']}.htm"
         sections = {s.label: _squash(s.text.replace("\n", " ")) for s in split_sections(html_to_lines(path.read_bytes()))}
-        found = _squash(r.text) in sections.get(m["section"], "")
-        failures += not found
-        print(f"[{i}] {'OK  ' if found else 'FAIL'} {r.citation}")
+        in_section = _squash(r.text) in sections.get(m["section"], "")
+        raw_text = BeautifulSoup(path.read_bytes(), "lxml").get_text("")
+        in_raw = _alnum(r.text) in _alnum(raw_text)
+        ok = in_section and in_raw
+        failures += not ok
+        print(f"[{i}] {'OK  ' if ok else 'FAIL'} section={in_section} raw={in_raw}  {r.citation}")
     print(f"{len(results) - failures}/{len(results)} excerpts found verbatim in the cited section.")
     sys.exit(1 if failures else 0)
 

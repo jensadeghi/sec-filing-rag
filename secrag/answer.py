@@ -48,7 +48,8 @@ def answer(
 
     1. Retrieve the `candidates` nearest chunks for this ticker from ChromaDB.
     2. Score every sentence in those chunks against the question.
-    3. Around each chunk's best sentence keep `window` sentences either side.
+    3. Around each chunk's best sentence keep up to `window` sentences either
+       side, staying inside that sentence's paragraph.
     4. Collapse identical excerpts repeated across filings (risk factors are
        often copied quarter to quarter), keeping the most recent filing and
        listing the others under `also_in`.
@@ -70,22 +71,36 @@ def answer(
     if not docs:
         return []
 
-    per_chunk = []
+    # Split each chunk into paragraphs, then sentences. Excerpts never cross a
+    # paragraph break, so every excerpt is one continuous run of filing text.
+    per_chunk = []  # (start index into all_sents, [(para_id, eligible)])
     all_sents: list[str] = []
     for doc in docs:
-        sents = [s for para in doc.split("\n") for s in split_sentences(para)]
-        sents = [s for s in sents if len(s.split()) >= 4] or [doc]
-        per_chunk.append((len(all_sents), len(sents)))
-        all_sents.extend(sents)
+        info = []
+        start = len(all_sents)
+        for p_id, para in enumerate(doc.split("\n")):
+            for s in split_sentences(para) or [para]:
+                all_sents.append(s)
+                info.append((p_id, len(s.split()) >= 4))
+        per_chunk.append((start, info))
     s_vecs = np.asarray(embed_fn(all_sents))
     s_scores = s_vecs @ np.asarray(q_vec)
 
     excerpts: list[Excerpt] = []
-    for (start, n), meta, dist in zip(per_chunk, metas, dists):
-        local = s_scores[start:start + n]
+    for (start, info), meta, dist in zip(per_chunk, metas, dists):
+        n = len(info)
+        local = s_scores[start:start + n].copy()
+        if any(ok for _, ok in info):
+            local[[i for i, (_, ok) in enumerate(info) if not ok]] = -np.inf
         best = int(np.argmax(local))
-        lo, hi = max(0, best - window), min(n, best + window + 1)
-        text = " ".join(all_sents[start + lo:start + hi])
+        para = info[best][0]
+        lo = best
+        while lo > 0 and best - lo < window and info[lo - 1][0] == para:
+            lo -= 1
+        hi = best
+        while hi < n - 1 and hi - best < window and info[hi + 1][0] == para:
+            hi += 1
+        text = " ".join(all_sents[start + lo:start + hi + 1])
         chunk_sim = 1.0 - dist
         score = 0.5 * float(local[best]) + 0.5 * chunk_sim
         excerpts.append(Excerpt(text=text, score=score, meta=meta))
