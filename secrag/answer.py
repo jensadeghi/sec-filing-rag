@@ -112,8 +112,10 @@ def answer(
             merged[key] = ex
             continue
         keep = merged[key]
-        newer, older = (ex, keep) if ex.meta["filing_date"] > keep.meta["filing_date"] else (keep, ex)
-        newer.also_in = keep.also_in + ex.also_in + [older.meta]
+        newer = ex if ex.meta["filing_date"] > keep.meta["filing_date"] else keep
+        others = {m["accession"]: m for m in keep.also_in + ex.also_in + [keep.meta, ex.meta]}
+        others.pop(newer.meta["accession"], None)
+        newer.also_in = sorted(others.values(), key=lambda m: m["filing_date"], reverse=True)
         newer.score = max(ex.score, keep.score)
         merged[key] = newer
 

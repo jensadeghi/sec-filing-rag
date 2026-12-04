@@ -59,3 +59,10 @@ def test_chunks_cover_all_text():
     joined = " ".join(c.replace("\n", " ") for c in chunks)
     for para in secs[1].paragraphs:
         assert para in joined or all(w in joined for w in para.split()[:5])
+
+
+def test_financial_statement_notes_get_own_section():
+    lines = ["PART IV", "Item 16. Form 10-K Summary", "None. " * 60,
+             "Notes to Consolidated Financial Statements", "Liquidity text. " * 40]
+    labels = [s.label for s in split_sections(lines)]
+    assert labels[-1] == "Part IV, Notes to Consolidated Financial Statements"

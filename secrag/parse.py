@@ -15,6 +15,10 @@ BLOCK_TAGS = [
 ]
 _ITEM = re.compile(r"^item\s*(\d{1,2}[abc]?)\s*[\.:\-–—]?\s*(.*)$", re.I)
 _PART = re.compile(r"^part\s+(iv|i{1,3})\b[\s\.:\-–—]*(.*)$", re.I)
+# Financial statements in a 10-K usually follow Item 15/16 as unnumbered F-pages.
+_FS_HEAD = re.compile(
+    r"^(notes to (the )?(unaudited )?(condensed )?(consolidated )?financial statements"
+    r"|report of independent registered public accounting firm)$", re.I)
 _PAGE_NOISE = re.compile(r"^(\d{1,3}|[ivx]{1,5}|table of contents|index)$", re.I)
 _MAX_HEADING_LEN = 160
 _MIN_SECTION_CHARS = 300  # drops table-of-contents entries and "None." items
@@ -30,7 +34,7 @@ class Section:
     @property
     def label(self) -> str:
         if self.item is None:
-            return self.title
+            return f"Part {self.part}, {self.title}" if self.part else self.title
         head = f"Item {self.item.upper()}. {self.title}".strip()
         return f"Part {self.part}, {head}" if self.part else head
 
@@ -100,6 +104,10 @@ def split_sections(lines: list[str]) -> list[Section]:
                     i += 1
                     continue
                 probe = rest
+            if _FS_HEAD.match(probe) and sections[-1].title.lower() != probe.lower():
+                sections.append(Section(part=part, item=None, title=probe))
+                i += 1
+                continue
             m = _ITEM.match(probe)
             if m:
                 title = _heading_title(m.group(2))
@@ -112,7 +120,41 @@ def split_sections(lines: list[str]) -> list[Section]:
                 continue
         sections[-1].paragraphs.append(line)
         i += 1
-    return [s for s in sections if len(s.text) >= _MIN_SECTION_CHARS]
+    return _merge_front_matter(sections)
+
+
+def _merge_front_matter(sections: list[Section]) -> list[Section]:
+    """Fold table-of-contents entries into the front matter.
+
+    An Item heading that appears again later in the document was a table of
+    contents entry, so text that follows it (forward-looking statement notices,
+    summary risk factors) belongs to the front matter, not to that Item.
+    """
+    def key(s: Section):
+        return (s.part, s.title.lower()) if s.item is None else (s.part, s.item)
+
+    later_items = {}
+    for idx, s in enumerate(sections):
+        if s.item is not None:
+            later_items.setdefault(s.item, []).append((idx, s.part))
+
+    def is_toc_entry(idx: int, s: Section) -> bool:
+        if s.item is None:
+            return False
+        return any(j > idx and (p == s.part or s.part is None or p is None)
+                   for j, p in later_items[s.item])
+
+    out: list[Section] = []
+    for idx, s in enumerate(sections):
+        if idx == 0 or is_toc_entry(idx, s):
+            if out and out[-1].item is None and out[-1].title == sections[0].title:
+                out[-1].paragraphs.extend(s.paragraphs)
+            else:
+                out.append(Section(part=None, item=None, title=sections[0].title,
+                                   paragraphs=list(s.paragraphs)))
+        else:
+            out.append(s)
+    return [s for s in out if len(s.text) >= _MIN_SECTION_CHARS]
 
 
 # ---- sentences and chunks -------------------------------------------------

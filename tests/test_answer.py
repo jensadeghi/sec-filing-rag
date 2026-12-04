@@ -57,3 +57,20 @@ def test_excerpt_stays_in_one_paragraph(tmp_path, monkeypatch):
                      k=1, min_score=0.0, embed_fn=toy_embed)
     assert res[0].text == "Net cash provided by financing activities was $9 million from the offering."
     assert res[0].text in doc
+
+
+def test_also_in_lists_each_other_filing_once(tmp_path, monkeypatch):
+    import secrag.store as store
+    monkeypatch.setattr(store, "CHROMA_DIR", tmp_path)
+    import secrag.answer as ans
+    monkeypatch.setattr(ans, "collection", store.collection)
+    text = "Enrollment in the Phase 3 study completed in March 2025."
+    base = {"ticker": "XYZ", "form": "10-Q", "report_date": "x", "url": "u", "section": "s"}
+    metas = [dict(base, accession="new", filing_date="2025-08-01"),
+             dict(base, accession="new", filing_date="2025-08-01"),
+             dict(base, accession="old", filing_date="2025-05-01"),
+             dict(base, accession="old", filing_date="2025-05-01")]
+    store.add_filing_chunks(["1", "2", "3", "4"], [text] * 4, metas, embed_fn=toy_embed)
+    res = ans.answer("phase 3 enrollment", "XYZ", k=1, min_score=0.0, embed_fn=toy_embed)
+    assert res[0].meta["accession"] == "new"
+    assert [m["accession"] for m in res[0].also_in] == ["old"]
