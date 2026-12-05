@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .edgar import normalize_ticker
 from .parse import split_sentences
 from .store import collection, embed
 
@@ -54,7 +55,7 @@ def answer(
        often copied quarter to quarter), keeping the most recent filing and
        listing the others under `also_in`.
     """
-    where: dict = {"ticker": ticker.upper()}
+    where: dict = {"ticker": normalize_ticker(ticker)}
     if form:
         where = {"$and": [where, {"form": form}]}
     col = collection()

@@ -38,5 +38,7 @@ def add_filing_chunks(ids, documents, metadatas, embed_fn=embed, batch: int = 25
 
 
 def indexed_accessions(ticker: str) -> set[str]:
-    res = collection().get(where={"ticker": ticker.upper()}, include=["metadatas"])
+    from .edgar import normalize_ticker
+
+    res = collection().get(where={"ticker": normalize_ticker(ticker)}, include=["metadatas"])
     return {m["accession"] for m in res["metadatas"]}

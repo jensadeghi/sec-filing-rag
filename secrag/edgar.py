@@ -1,7 +1,7 @@
-"""Download 10-K and 10-Q filings from SEC EDGAR.
+"""Download annual and quarterly reports from SEC EDGAR for any listed company.
 
 Uses three public, keyless EDGAR endpoints:
-  * https://www.sec.gov/files/company_tickers.json        ticker -> CIK
+  * https://www.sec.gov/files/company_tickers.json        ticker -> CIK and company name
   * https://data.sec.gov/submissions/CIK##########.json  a company's filing list
   * https://www.sec.gov/Archives/edgar/data/...          the filing documents
 The SEC allows at most 10 requests per second; we stay well under that.
@@ -9,6 +9,7 @@ The SEC allows at most 10 requests per second; we stay well under that.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import asdict, dataclass
 from datetime import date, timedelta
@@ -18,7 +19,10 @@ import requests
 
 from .config import DATA_DIR, require_user_agent
 
-FORMS = ("10-K", "10-Q")
+# US domestic filers file 10-K / 10-Q. Foreign private issuers file 20-F, and
+# Canadian issuers under the multijurisdictional system file 40-F.
+DEFAULT_FORMS = ("10-K", "10-Q", "20-F", "40-F")
+_TICKER_CACHE_MAX_AGE = 24 * 3600  # seconds
 _MIN_INTERVAL = 0.2  # seconds between requests
 _last_request = 0.0
 
@@ -44,6 +48,18 @@ class Filing:
         return f"https://www.sec.gov/Archives/edgar/data/{self.cik}/{acc}/{self.accession}-index.htm"
 
 
+@dataclass
+class Company:
+    ticker: str
+    cik: int
+    name: str
+
+
+def normalize_ticker(ticker: str) -> str:
+    """'brk.b', 'BRK/B' and 'BRK-B' all become 'BRK-B', the form EDGAR uses."""
+    return re.sub(r"[./\s]+", "-", ticker.strip().upper())
+
+
 def _get(url: str) -> requests.Response:
     global _last_request
     wait = _MIN_INTERVAL - (time.monotonic() - _last_request)
@@ -62,41 +78,84 @@ def _get(url: str) -> requests.Response:
     return r
 
 
-def ticker_to_cik(ticker: str) -> int:
+def _ticker_table(refresh: bool = False) -> dict:
     cache = DATA_DIR / "company_tickers.json"
-    if cache.exists():
-        data = json.loads(cache.read_text())
-    else:
-        data = _get("https://www.sec.gov/files/company_tickers.json").json()
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(data))
+    fresh = cache.exists() and (time.time() - cache.stat().st_mtime) < _TICKER_CACHE_MAX_AGE
+    if fresh and not refresh:
+        return json.loads(cache.read_text())
+    data = _get("https://www.sec.gov/files/company_tickers.json").json()
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps(data))
+    return data
+
+
+def _find(data: dict, ticker: str) -> Company | None:
     for row in data.values():
-        if row["ticker"].upper() == ticker.upper():
-            return int(row["cik_str"])
-    raise SystemExit(f"Ticker {ticker!r} not found in SEC company_tickers.json")
+        if normalize_ticker(row["ticker"]) == ticker:
+            return Company(ticker=ticker, cik=int(row["cik_str"]), name=row["title"])
+    return None
 
 
-def list_filings(ticker: str, years: float = 2.0) -> list[Filing]:
-    """Original (non-amended) 10-K and 10-Q filings from the last `years` years."""
-    cik = ticker_to_cik(ticker)
-    sub = _get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json").json()
-    recent = sub["filings"]["recent"]
-    cutoff = (date.today() - timedelta(days=round(365.25 * years))).isoformat()
-    out = []
-    for i, form in enumerate(recent["form"]):
-        if form not in FORMS or recent["filingDate"][i] < cutoff:
-            continue
-        out.append(
-            Filing(
-                ticker=ticker.upper(),
-                cik=cik,
-                form=form,
-                filing_date=recent["filingDate"][i],
-                report_date=recent["reportDate"][i],
-                accession=recent["accessionNumber"][i],
-                primary_document=recent["primaryDocument"][i],
-            )
+def lookup(ticker: str) -> Company:
+    """Resolve a ticker (any exchange-listed company that files with the SEC) to its CIK.
+
+    A plain number is taken as a CIK, for companies without a ticker.
+    """
+    t = normalize_ticker(ticker)
+    if t.isdigit():
+        return Company(ticker=t, cik=int(t), name="")
+    company = _find(_ticker_table(), t)
+    if company is None:  # the cached table may predate a new listing or ticker change
+        company = _find(_ticker_table(refresh=True), t)
+    if company is None:
+        raise SystemExit(
+            f"Ticker {t!r} isn't in the SEC's ticker list (https://www.sec.gov/files/company_tickers.json). "
+            "Check the symbol, or pass the company's CIK number instead."
         )
+    return company
+
+
+def ticker_to_cik(ticker: str) -> int:
+    return lookup(ticker).cik
+
+
+def _rows(block: dict):
+    for i, form in enumerate(block["form"]):
+        yield {
+            "form": form,
+            "filingDate": block["filingDate"][i],
+            "reportDate": block["reportDate"][i],
+            "accessionNumber": block["accessionNumber"][i],
+            "primaryDocument": block["primaryDocument"][i],
+        }
+
+
+def list_filings(ticker: str, years: float = 2.0, forms=DEFAULT_FORMS) -> list[Filing]:
+    """Original (non-amended) filings of the given forms from the last `years` years."""
+    company = lookup(ticker)
+    sub = _get(f"https://data.sec.gov/submissions/CIK{company.cik:010d}.json").json()
+    cutoff = (date.today() - timedelta(days=round(365.25 * years))).isoformat()
+
+    rows = list(_rows(sub["filings"]["recent"]))
+    # Very active filers (lots of Form 4s, 8-Ks) push older filings out of
+    # "recent" into extra pages; fetch the pages that overlap the window.
+    for page in sub["filings"].get("files", []):
+        if page.get("filingTo", "") >= cutoff:
+            rows.extend(_rows(_get(f"https://data.sec.gov/submissions/{page['name']}").json()))
+
+    wanted = {f.upper() for f in forms}
+    out, seen = [], set()
+    for r in rows:
+        if r["form"] not in wanted or r["filingDate"] < cutoff or r["accessionNumber"] in seen:
+            continue
+        if not r["primaryDocument"].lower().endswith((".htm", ".html")):
+            continue  # very old text-only filings
+        seen.add(r["accessionNumber"])
+        out.append(Filing(
+            ticker=company.ticker, cik=company.cik, form=r["form"],
+            filing_date=r["filingDate"], report_date=r["reportDate"],
+            accession=r["accessionNumber"], primary_document=r["primaryDocument"],
+        ))
     return sorted(out, key=lambda f: f.filing_date)
 
 
