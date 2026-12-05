@@ -1,16 +1,19 @@
 # sec-filing-rag
 
-Ask questions about a company's recent SEC 10-K and 10-Q filings, and get back passages **quoted word for word** from the filings, each one cited to the filing, its date, the section it came from, and a link to the document on EDGAR.
+Ask questions about any SEC-reporting company's recent annual and quarterly reports (10-K and 10-Q, or 20-F and 40-F for foreign issuers), and get back passages **quoted word for word** from the filings, each one cited to the filing, its date, the section it came from, and a link to the document on EDGAR.
 
 Nothing is generated. `ask.py` only returns sentences copied from the filings, so every answer can be checked against its source, and `verify.py` does that check automatically.
 
 ```
 python ask.py --ticker SMMT "what did management say about Phase 3 enrollment timelines?"
+python ask.py --ticker BRK.B "what did management say about share repurchases?"
 ```
+
+The first question about a ticker downloads and indexes that company's last 2 years of reports, which takes a few minutes. Questions after that use the local index and return in seconds.
 
 ## How it works
 
-1. **Fetch** (`secrag/edgar.py`): looks up the ticker's CIK in `company_tickers.json`, lists its filings from the EDGAR submissions API (`data.sec.gov/submissions/CIK##########.json`), keeps original 10-K and 10-Q filings from the last N years (amendments are skipped), and downloads each primary HTML document. Requests send the `User-Agent` the SEC requires and stay under its 10 requests/second limit. Files are cached in `data/raw/`.
+1. **Fetch** (`secrag/edgar.py`): looks up the ticker's CIK in the SEC's `company_tickers.json` (refreshed daily, and again whenever a ticker isn't found, so new listings resolve). `BRK.B`, `BRK/B` and `BRK-B` are treated as the same ticker, and a CIK number works too. It lists the company's filings from the EDGAR submissions API (`data.sec.gov/submissions/CIK##########.json`, including the older pages that very active filers spill into), keeps original 10-K, 10-Q, 20-F and 40-F filings from the last N years (amendments are skipped), and downloads each primary HTML document. Requests send the `User-Agent` the SEC requires and stay under its 10 requests/second limit. Files are cached in `data/raw/`.
 2. **Parse** (`secrag/parse.py`): strips hidden inline-XBRL data, flattens tables into `a | b | c` rows, and splits the document into its `Part` / `Item` sections (for example *Part I, Item 2. Management's Discussion and Analysis*). Table-of-contents entries are folded into the front matter, and financial statement notes get their own label.
 3. **Chunk and embed** (`secrag/parse.py`, `secrag/store.py`): packs whole paragraphs into chunks of about 180 words, embeds them locally with [`all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), and stores them in a local ChromaDB collection with the ticker, form, filing date, period, section and URL.
 4. **Answer** (`secrag/answer.py`): retrieves the 30 closest chunks for the ticker, scores every sentence in them against the question, and keeps the best sentence with up to one sentence of context on each side, without crossing a paragraph break. Identical excerpts repeated across filings (risk factors are often copied quarter to quarter) are shown once, from the newest filing, with the others listed under "Same text also in".
@@ -33,15 +36,19 @@ The first run downloads the embedding model (about 90 MB) from Hugging Face. Eve
 ## Usage
 
 ```bash
-# Download and index the last 2 years of 10-K / 10-Q filings (re-running skips filings already indexed)
-python ingest.py --ticker SMMT --ticker PLSE --years 2
-
-# Ask a question
+# Ask a question about any ticker. If it isn't indexed yet, its filings are downloaded first.
 python ask.py --ticker SMMT "what did management say about Phase 3 enrollment timelines?"
 
 # Options
 python ask.py --ticker PLSE -k 3 --form 10-K "..."   # 3 excerpts, annual reports only
 python ask.py --ticker PLSE --json "..."             # machine-readable output
+python ask.py --ticker PLSE --update "..."           # first index any reports filed since the last run
+python ask.py --ticker PLSE --no-fetch "..."         # never contact EDGAR; local index only
+python ask.py --ticker 1599298 "..."                 # a CIK number instead of a ticker
+
+# Or index companies ahead of time (re-running only adds new filings)
+python ingest.py --ticker SMMT --ticker PLSE --years 2
+python ingest.py --ticker XYZ --forms 10-K           # only some form types
 
 # Check that every excerpt appears word for word in the filing and section it cites
 python verify.py --ticker SMMT "what did management say about Phase 3 enrollment timelines?"
@@ -218,7 +225,10 @@ Excerpts quoted verbatim from the filings, most relevant first:
 ## Limitations
 
 - **Extractive only.** The tool shows what the filings say; it does not summarise or reason across excerpts. Read all of the excerpts, not only the first one: the most relevant sentence is sometimes ranked second or third, and a cash-flow line item can rank above a narrative statement (see excerpt [5] in example 2).
-- **Recent filings only.** The window is set with `--years` (default 2). Older guidance, press releases, 8-Ks and earnings call transcripts are not included.
+- **Recent reports only.** The window is set with `--years` (default 2). Press releases, 8-Ks, 6-Ks and earnings call transcripts are not included by default (`--forms` can add 8-K or 6-K, but their main document is often just a cover page).
+- **Only the main document is read.** Most 10-K, 10-Q and 20-F filings put the whole report in the main document. Canadian 40-F filers usually attach the annual information form and MD&A as exhibits, which aren't indexed yet, so expect thin answers for them.
+- **Companies that don't file these forms** (funds, ETFs, most trusts) have nothing to index; the tool says so.
+- **First use takes a few minutes per company.** On a Windows laptop (CPU only), indexing 8 filings took about 3 minutes for Summit and 6.5 minutes for Pulse. Large companies with long reports take longer.
 - **Section labels come from the document's own Item headings.** Filings with unusual layouts may get coarser labels. The link always points to the exact source document.
 - **Wording counts.** Retrieval is semantic, but phrasing a question the way a filing would ("sufficient to fund operating requirements for the next twelve months") usually ranks the most direct statement first.
 

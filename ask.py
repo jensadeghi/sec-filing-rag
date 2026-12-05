@@ -21,7 +21,7 @@ import textwrap
 
 from ingest import ingest_ticker
 from secrag.answer import answer
-from secrag.edgar import DEFAULT_FORMS, normalize_ticker
+from secrag.edgar import DEFAULT_FORMS, canonical_ticker, lookup
 from secrag.store import indexed_accessions
 
 
@@ -39,10 +39,13 @@ def main() -> None:
     ap.add_argument("--json", action="store_true", help="print machine-readable JSON")
     args = ap.parse_args()
 
-    ticker = normalize_ticker(args.ticker)
-    indexed = bool(indexed_accessions(ticker))
-    if args.no_fetch and not indexed:
-        raise SystemExit(f"No filings indexed for {ticker}. Run: python ingest.py --ticker {ticker}")
+    if args.no_fetch:
+        ticker = canonical_ticker(args.ticker, offline=True)
+        if not indexed_accessions(ticker):
+            raise SystemExit(f"No filings indexed for {ticker}. Run: python ingest.py --ticker {ticker}")
+    else:
+        ticker = lookup(args.ticker).ticker  # fails here, clearly, for an unknown ticker
+        indexed = bool(indexed_accessions(ticker))
     if not args.no_fetch and (args.update or not indexed):
         if not indexed:
             print(f"{ticker} isn't indexed yet. Downloading and indexing its filings (one-time)...",

@@ -96,14 +96,38 @@ def _find(data: dict, ticker: str) -> Company | None:
     return None
 
 
+def _find_cik(data: dict, cik: int) -> Company | None:
+    for row in data.values():
+        if int(row["cik_str"]) == cik:
+            return Company(ticker=normalize_ticker(row["ticker"]), cik=cik, name=row["title"])
+    return None
+
+
+def canonical_ticker(ticker: str, offline: bool = False) -> str:
+    """The key filings are stored under: the normalized ticker, or for a CIK number
+    the company's ticker when it has one. With offline=True only the cached
+    ticker list is used."""
+    t = normalize_ticker(ticker)
+    if not t.isdigit():
+        return t
+    cache = DATA_DIR / "company_tickers.json"
+    if offline:
+        data = json.loads(cache.read_text()) if cache.exists() else {}
+    else:
+        data = _ticker_table()
+    company = _find_cik(data, int(t))
+    return company.ticker if company else t
+
+
 def lookup(ticker: str) -> Company:
     """Resolve a ticker (any exchange-listed company that files with the SEC) to its CIK.
 
-    A plain number is taken as a CIK, for companies without a ticker.
+    A plain number is taken as a CIK, for companies without a ticker; if the CIK
+    has a ticker, that ticker is used so its filings share one index key.
     """
     t = normalize_ticker(ticker)
     if t.isdigit():
-        return Company(ticker=t, cik=int(t), name="")
+        return _find_cik(_ticker_table(), int(t)) or Company(ticker=t, cik=int(t), name="")
     company = _find(_ticker_table(), t)
     if company is None:  # the cached table may predate a new listing or ticker change
         company = _find(_ticker_table(refresh=True), t)

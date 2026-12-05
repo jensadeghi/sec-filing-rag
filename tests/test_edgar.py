@@ -90,3 +90,15 @@ def test_list_filings_forms_window_and_extra_pages(fake_sec, monkeypatch):
     assert [(f.form, f.accession) for f in out] == [("20-F", "a4"), ("20-F", "a2")]
     assert not any("submissions-002" in u for u in calls)  # page entirely outside the window
     assert out[-1].url.endswith("/1046179/a2/tsm-20f.htm")
+
+
+def test_cik_resolves_to_its_ticker(fake_sec, tmp_path):
+    c = edgar.lookup("1599298")
+    assert (c.ticker, c.cik, c.name) == ("SMMT", 1599298, "Summit Therapeutics Inc.")
+    # offline: uses the cached list written by the lookup above, no network
+    calls, _ = fake_sec
+    n = len(calls)
+    assert edgar.canonical_ticker("1599298", offline=True) == "SMMT"
+    assert edgar.canonical_ticker("brk.b", offline=True) == "BRK-B"
+    assert len(calls) == n
+    assert edgar.lookup("999999999").ticker == "999999999"  # CIK without a ticker
